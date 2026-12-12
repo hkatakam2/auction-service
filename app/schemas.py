@@ -28,6 +28,7 @@ class LotResponse(BaseModel):
     current_price: int
     highest_bidder_id: str | None
     close_time: datetime
+    extension_count: int
     created_at: datetime
 
 
@@ -46,3 +47,5 @@ class BidResponse(BaseModel):
     bidder_id: str
     amount: int
     created_at: datetime
+    extended: bool
+    close_time: datetime

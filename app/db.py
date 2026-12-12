@@ -34,8 +34,12 @@ def init_db() -> None:
                     current_price INTEGER NOT NULL CHECK (current_price > 0),
                     highest_bidder_id TEXT NULL,
                     close_time TIMESTAMPTZ NOT NULL,
+                    extension_count INTEGER NOT NULL DEFAULT 0,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
+
+                ALTER TABLE lots
+                    ADD COLUMN IF NOT EXISTS extension_count INTEGER NOT NULL DEFAULT 0;
 
                 CREATE TABLE IF NOT EXISTS bids (
                     id SERIAL PRIMARY KEY,

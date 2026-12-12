@@ -1,9 +1,11 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import timedelta
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 
+from app.clock import Clock, get_clock
+from app.config import AutoExtendConfig, get_auto_extend_config
 from app.db import get_conn, init_db
 from app.schemas import BidResponse, CreateLotRequest, LotResponse, PlaceBidRequest
 
@@ -15,7 +17,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title="Auction Service (Slice 0)", lifespan=lifespan)
+app = FastAPI(title="Auction Service (Slice 1)", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -25,22 +27,27 @@ def health() -> dict[str, str]:
 
 
 @app.post("/lots", status_code=201, response_model=LotResponse)
-def create_lot(payload: CreateLotRequest) -> dict:
+def create_lot(
+    payload: CreateLotRequest,
+    clock: Clock = Depends(get_clock),
+) -> dict:
     """Create a new auction lot."""
+    created_at = clock.now()
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO lots (title, starting_price, current_price, close_time)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO lots (title, starting_price, current_price, close_time, created_at)
+                VALUES (%s, %s, %s, %s, %s)
                 RETURNING id, title, starting_price, current_price,
-                          highest_bidder_id, close_time, created_at
+                          highest_bidder_id, close_time, extension_count, created_at
                 """,
                 (
                     payload.title,
                     payload.starting_price,
                     payload.starting_price,
                     payload.close_time,
+                    created_at,
                 ),
             )
             lot = cur.fetchone()
@@ -56,7 +63,7 @@ def get_lot(lot_id: int) -> dict:
             cur.execute(
                 """
                 SELECT id, title, starting_price, current_price,
-                       highest_bidder_id, close_time, created_at
+                       highest_bidder_id, close_time, extension_count, created_at
                 FROM lots
                 WHERE id = %s
                 """,
@@ -69,13 +76,19 @@ def get_lot(lot_id: int) -> dict:
 
 
 @app.post("/lots/{lot_id}/bids", status_code=201, response_model=BidResponse)
-def place_bid(lot_id: int, payload: PlaceBidRequest) -> dict:
-    """Place a bid on a lot (intentionally naive: no row locking)."""
+def place_bid(
+    lot_id: int,
+    payload: PlaceBidRequest,
+    clock: Clock = Depends(get_clock),
+    config: AutoExtendConfig = Depends(get_auto_extend_config),
+) -> dict:
+    """Place a bid on a lot with atomic auto-extend (intentionally no row locking yet)."""
+    now = clock.now()
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, current_price, highest_bidder_id, close_time
+                SELECT id, current_price, highest_bidder_id, close_time, extension_count
                 FROM lots
                 WHERE id = %s
                 """,
@@ -85,7 +98,7 @@ def place_bid(lot_id: int, payload: PlaceBidRequest) -> dict:
             if lot is None:
                 raise HTTPException(status_code=404, detail="Lot not found")
 
-            if datetime.now(timezone.utc) >= lot["close_time"]:
+            if now >= lot["close_time"]:
                 raise HTTPException(status_code=400, detail="Auction lot is closed")
 
             if lot["highest_bidder_id"] is None:
@@ -100,23 +113,42 @@ def place_bid(lot_id: int, payload: PlaceBidRequest) -> dict:
                     detail="Bid must be higher than the current price",
                 )
 
+            new_close_time = lot["close_time"]
+            extended = False
+            if config.enabled and (lot["close_time"] - now) <= timedelta(
+                seconds=config.window_seconds
+            ):
+                candidate = now + timedelta(seconds=config.extension_seconds)
+                if candidate > lot["close_time"]:
+                    new_close_time = candidate
+                    extended = True
+
             cur.execute(
                 """
-                INSERT INTO bids (lot_id, bidder_id, amount)
-                VALUES (%s, %s, %s)
+                INSERT INTO bids (lot_id, bidder_id, amount, created_at)
+                VALUES (%s, %s, %s, %s)
                 RETURNING id, lot_id, bidder_id, amount, created_at
                 """,
-                (lot_id, payload.bidder_id, payload.amount),
+                (lot_id, payload.bidder_id, payload.amount, now),
             )
             bid = cur.fetchone()
 
             cur.execute(
                 """
                 UPDATE lots
-                SET current_price = %s, highest_bidder_id = %s
+                SET current_price = %s,
+                    highest_bidder_id = %s,
+                    close_time = %s,
+                    extension_count = extension_count + %s
                 WHERE id = %s
                 """,
-                (payload.amount, payload.bidder_id, lot_id),
+                (
+                    payload.amount,
+                    payload.bidder_id,
+                    new_close_time,
+                    1 if extended else 0,
+                    lot_id,
+                ),
             )
         conn.commit()
-    return bid
+    return {**bid, "extended": extended, "close_time": new_close_time}
