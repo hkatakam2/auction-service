@@ -3,9 +3,15 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 
 from fastapi import Depends, FastAPI, HTTPException
+from psycopg.errors import LockNotAvailable
 
 from app.clock import Clock, get_clock
-from app.config import AutoExtendConfig, get_auto_extend_config
+from app.config import (
+    AutoExtendConfig,
+    LockingConfig,
+    get_auto_extend_config,
+    get_locking_config,
+)
 from app.db import get_conn, init_db
 from app.schemas import BidResponse, CreateLotRequest, LotResponse, PlaceBidRequest
 
@@ -17,7 +23,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title="Auction Service (Slice 1)", lifespan=lifespan)
+app = FastAPI(title="Auction Service (Slice 2)", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -81,23 +87,38 @@ def place_bid(
     payload: PlaceBidRequest,
     clock: Clock = Depends(get_clock),
     config: AutoExtendConfig = Depends(get_auto_extend_config),
+    lock_config: LockingConfig = Depends(get_locking_config),
 ) -> dict:
-    """Place a bid on a lot with atomic auto-extend (intentionally no row locking yet)."""
-    now = clock.now()
+    """Place a bid on a lot using bounded row-level locking and atomic auto-extend."""
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT id, current_price, highest_bidder_id, close_time, extension_count
-                FROM lots
-                WHERE id = %s
-                """,
-                (lot_id,),
-            )
+            try:
+                cur.execute(
+                    "SELECT set_config('lock_timeout', %s, true)",
+                    (f"{lock_config.lock_timeout_ms}ms",),
+                )
+                cur.execute(
+                    """
+                    SELECT id, current_price, highest_bidder_id, close_time, extension_count
+                    FROM lots
+                    WHERE id = %s
+                    FOR UPDATE
+                    """,
+                    (lot_id,),
+                )
+            except LockNotAvailable as exc:
+                conn.rollback()
+                raise HTTPException(
+                    status_code=503,
+                    detail="Lot is currently busy; please retry your bid",
+                    headers={"Retry-After": "1"},
+                ) from exc
+
             lot = cur.fetchone()
             if lot is None:
                 raise HTTPException(status_code=404, detail="Lot not found")
 
+            now = clock.now()
             if now >= lot["close_time"]:
                 raise HTTPException(status_code=400, detail="Auction lot is closed")
 
