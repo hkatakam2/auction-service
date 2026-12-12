@@ -49,3 +49,24 @@ class BidResponse(BaseModel):
     created_at: datetime
     extended: bool
     close_time: datetime
+
+
+class BidHistoryItem(BaseModel):
+    """Single bid entry in paginated bid history."""
+
+    id: int
+    lot_id: int
+    bidder_id: str
+    amount: int
+    created_at: datetime
+
+
+class BidHistoryPageResponse(BaseModel):
+    """Paginated bid history response for a lot."""
+
+    lot_id: int
+    page: int
+    page_size: int
+    total: int
+    has_next: bool
+    items: list[BidHistoryItem]

@@ -51,6 +51,9 @@ def init_db() -> None:
 
                 CREATE INDEX IF NOT EXISTS idx_bids_lot_id_created_at
                     ON bids (lot_id, created_at DESC);
+
+                CREATE INDEX IF NOT EXISTS idx_bids_lot_id_created_at_id
+                    ON bids (lot_id, created_at DESC, id DESC);
                 """
             )
         conn.commit()

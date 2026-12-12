@@ -2,18 +2,27 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from psycopg.errors import LockNotAvailable
 
+from app.cache import BidHistoryCache, get_bid_history_cache
 from app.clock import Clock, get_clock
 from app.config import (
     AutoExtendConfig,
+    CacheConfig,
     LockingConfig,
     get_auto_extend_config,
+    get_cache_config,
     get_locking_config,
 )
 from app.db import get_conn, init_db
-from app.schemas import BidResponse, CreateLotRequest, LotResponse, PlaceBidRequest
+from app.schemas import (
+    BidHistoryPageResponse,
+    BidResponse,
+    CreateLotRequest,
+    LotResponse,
+    PlaceBidRequest,
+)
 
 
 @asynccontextmanager
@@ -23,7 +32,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title="Auction Service (Slice 2)", lifespan=lifespan)
+app = FastAPI(title="Auction Service (Slice 3)", lifespan=lifespan)
 
 
 @app.get("/health")
@@ -81,6 +90,69 @@ def get_lot(lot_id: int) -> dict:
     return lot
 
 
+@app.get("/lots/{lot_id}/bids", response_model=BidHistoryPageResponse)
+def get_lot_bids(
+    lot_id: int,
+    response: Response,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    cache_config: CacheConfig = Depends(get_cache_config),
+    cache: BidHistoryCache = Depends(get_bid_history_cache),
+) -> BidHistoryPageResponse | dict:
+    """Fetch paginated bid history for a lot, served from Redis when cached."""
+    if cache_config.enabled:
+        cached = cache.get_page(lot_id, page, page_size)
+        if cached is not None:
+            response.headers["X-Cache"] = "HIT"
+            return cached
+
+    offset = (page - 1) * page_size
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM lots WHERE id = %s", (lot_id,))
+            if cur.fetchone() is None:
+                raise HTTPException(status_code=404, detail="Lot not found")
+
+            cur.execute(
+                "SELECT COUNT(*) AS total FROM bids WHERE lot_id = %s",
+                (lot_id,),
+            )
+            total = cur.fetchone()["total"]
+
+            cur.execute(
+                """
+                SELECT id, lot_id, bidder_id, amount, created_at
+                FROM bids
+                WHERE lot_id = %s
+                ORDER BY created_at DESC, id DESC
+                LIMIT %s OFFSET %s
+                """,
+                (lot_id, page_size, offset),
+            )
+            items = cur.fetchall()
+
+    result = BidHistoryPageResponse(
+        lot_id=lot_id,
+        page=page,
+        page_size=page_size,
+        total=total,
+        has_next=(page * page_size) < total,
+        items=items,
+    )
+    if cache_config.enabled:
+        cache.set_page(
+            lot_id,
+            page,
+            page_size,
+            result.model_dump(mode="json"),
+            cache_config.ttl_seconds,
+        )
+        response.headers["X-Cache"] = "MISS"
+    else:
+        response.headers["X-Cache"] = "BYPASS"
+    return result
+
+
 @app.post("/lots/{lot_id}/bids", status_code=201, response_model=BidResponse)
 def place_bid(
     lot_id: int,
@@ -88,6 +160,8 @@ def place_bid(
     clock: Clock = Depends(get_clock),
     config: AutoExtendConfig = Depends(get_auto_extend_config),
     lock_config: LockingConfig = Depends(get_locking_config),
+    cache_config: CacheConfig = Depends(get_cache_config),
+    cache: BidHistoryCache = Depends(get_bid_history_cache),
 ) -> dict:
     """Place a bid on a lot using bounded row-level locking and atomic auto-extend."""
     with get_conn() as conn:
@@ -172,4 +246,9 @@ def place_bid(
                 ),
             )
         conn.commit()
+
+    # Invalidate only after PostgreSQL commit succeeds so readers never re-cache stale history.
+    if cache_config.enabled:
+        cache.invalidate_lot(lot_id)
+
     return {**bid, "extended": extended, "close_time": new_close_time}
