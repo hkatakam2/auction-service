@@ -1,10 +1,10 @@
-# Auction Service — Slice 3 (SQL Summary Column + Redis Bid History Cache)
+# Auction Service — Slice 4 (OpenTelemetry Tracing + Read-Only Bid Timeline UI)
 
-Minimal FastAPI + PostgreSQL + Redis auction service implementing **Slice 3** on top of Slices 0–2:
-- **Strongly Consistent Live Reads:** `GET /lots/{lot_id}` reads `current_price` and `highest_bidder_id` directly from the `lots` summary columns updated inside the bid transaction (no `MAX()`/`ORDER BY` scan over `bids`).
-- **Cached Paginated Bid History:** `GET /lots/{lot_id}/bids?page=1&page_size=20` uses Redis cache-aside with versioned keys (`lot:{id}:bids:ver`) and `X-Cache` (`HIT` / `MISS` / `BYPASS`) response headers.
-- **Post-Commit Invalidation:** `POST /lots/{lot_id}/bids` bumps the lot's cache version in O(1) **only after** `conn.commit()` succeeds, preventing uncommitted reads from re-populating stale cache pages. Redis errors degrade gracefully to PostgreSQL.
-- **Bounded Row-Level Locking & Atomic Auto-Extend:** `SELECT ... FOR UPDATE` with transaction-scoped `lock_timeout` and atomic popcorn auto-extend behind feature flags, tested with an injectable `Clock`.
+Minimal FastAPI + PostgreSQL + Redis auction service implementing **Slice 4** on top of Slices 0–3:
+- **OpenTelemetry Request Tracing (`app/tracing.py`):** Instruments FastAPI and wraps bid placement in `bid.lock_lot`, `bid.validate`, and `bid.commit` spans, returning `X-Trace-Id` on every response.
+- **Append-Only Bid Audit Log (`bid_events`):** Records both `ACCEPTED` and `REJECTED` bid attempts (`LOT_CLOSED`, `BELOW_STARTING_PRICE`, `NOT_HIGHER_THAN_CURRENT`, `LOCK_TIMEOUT`), auto-extend close-time shifts, and `trace_id`.
+- **Self-Serve Bid Timeline API & UI (`/support`):** `GET /lots/{lot_id}/timeline` powers a lightweight read-only TypeScript/HTML/CSS timeline UI at `http://localhost:8000/support/` for support dispute investigation.
+- **Slices 1–3 Foundation:** Strongly consistent `lots` summary columns, Redis cache-aside paginated bid history with post-commit invalidation, bounded `SELECT ... FOR UPDATE` row locking, and atomic auto-extend behind feature flags tested with an injectable `Clock`.
 
 ## Prerequisites
 
@@ -23,10 +23,16 @@ Minimal FastAPI + PostgreSQL + Redis auction service implementing **Slice 3** on
    uv sync --python 3.13
    ```
 
-3. Start the API server:
+3. Build the TypeScript Support Timeline UI (pre-built `frontend/timeline.js` is already included):
    ```bash
-   uv run uvicorn app.main:app --reload
+   cd frontend && npm install && npm run build && cd ..
    ```
+
+4. Start the API server (optional `OTEL_CONSOLE_EXPORT=true` prints spans to stdout):
+   ```bash
+   OTEL_CONSOLE_EXPORT=true uv run uvicorn app.main:app --reload
+   ```
+   Open the read-only Support Bid Timeline UI at `http://localhost:8000/support/`.
 
 ### Environment Variables
 
@@ -39,6 +45,7 @@ Minimal FastAPI + PostgreSQL + Redis auction service implementing **Slice 3** on
 | `BID_HISTORY_CACHE_ENABLED` | `true` | Enable/disable Redis caching for `GET /lots/{id}/bids` |
 | `BID_HISTORY_CACHE_TTL_SECONDS` | `30` | TTL in seconds for cached bid history pages |
 | `REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL |
+| `OTEL_CONSOLE_EXPORT` | `false` | Export OpenTelemetry spans to stdout (`1`, `true`, `yes`, `on`) |
 
 ## Run Tests
 
@@ -92,4 +99,9 @@ curl -s -X POST http://localhost:8000/lots/1/bids \
 Get paginated bid history (check `X-Cache` header):
 ```bash
 curl -i -s "http://localhost:8000/lots/1/bids?page=1&page_size=10"
+```
+
+Get chronological support bid timeline (accepted + rejected bids + trace IDs):
+```bash
+curl -s "http://localhost:8000/lots/1/timeline"
 ```
