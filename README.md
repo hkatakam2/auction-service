@@ -1,10 +1,10 @@
-# Auction Service — Slice 2 (Bounded Row-Level Locking + `k6` Load Test)
+# Auction Service — Slice 3 (SQL Summary Column + Redis Bid History Cache)
 
-Minimal FastAPI + PostgreSQL auction service implementing **Slice 2** on top of Slice 1:
-- **Bounded Row-Level Locking:** `POST /lots/{lot_id}/bids` acquires a row-level lock (`SELECT ... FOR UPDATE`) on the target `lots` row with a transaction-scoped `lock_timeout` (`set_config('lock_timeout', ..., true)`). Contention on one lot never blocks other lots, and requests that exceed the lock timeout fail fast with `503 Service Unavailable` and `Retry-After: 1` instead of piling up connections.
-- **Atomic Auto-Extend ("Popcorn Bidding"):** Valid bids arriving inside the closing window extend `lots.close_time` and increment `lots.extension_count` in the same PostgreSQL transaction as the bid insert.
-- **Feature Flag:** Controlled via `AUTO_EXTEND_ENABLED`, `AUTO_EXTEND_WINDOW_SECONDS`, and `AUTO_EXTEND_DURATION_SECONDS`.
-- **Injectable Clock:** `Clock` protocol (`SystemClock` in production, `FakeClock` in `pytest`) for deterministic timer tests without `sleep()`.
+Minimal FastAPI + PostgreSQL + Redis auction service implementing **Slice 3** on top of Slices 0–2:
+- **Strongly Consistent Live Reads:** `GET /lots/{lot_id}` reads `current_price` and `highest_bidder_id` directly from the `lots` summary columns updated inside the bid transaction (no `MAX()`/`ORDER BY` scan over `bids`).
+- **Cached Paginated Bid History:** `GET /lots/{lot_id}/bids?page=1&page_size=20` uses Redis cache-aside with versioned keys (`lot:{id}:bids:ver`) and `X-Cache` (`HIT` / `MISS` / `BYPASS`) response headers.
+- **Post-Commit Invalidation:** `POST /lots/{lot_id}/bids` bumps the lot's cache version in O(1) **only after** `conn.commit()` succeeds, preventing uncommitted reads from re-populating stale cache pages. Redis errors degrade gracefully to PostgreSQL.
+- **Bounded Row-Level Locking & Atomic Auto-Extend:** `SELECT ... FOR UPDATE` with transaction-scoped `lock_timeout` and atomic popcorn auto-extend behind feature flags, tested with an injectable `Clock`.
 
 ## Prerequisites
 
@@ -13,7 +13,7 @@ Minimal FastAPI + PostgreSQL auction service implementing **Slice 2** on top of 
 
 ## Setup & Run
 
-1. Start PostgreSQL:
+1. Start PostgreSQL and Redis:
    ```bash
    docker compose up -d --wait
    ```
@@ -36,6 +36,9 @@ Minimal FastAPI + PostgreSQL auction service implementing **Slice 2** on top of 
 | `AUTO_EXTEND_WINDOW_SECONDS` | `30` | Final window before `close_time` that triggers extension |
 | `AUTO_EXTEND_DURATION_SECONDS` | `30` | Seconds from bid time to extend `close_time` to |
 | `BID_LOCK_TIMEOUT_MS` | `2000` | Max milliseconds to wait on a `FOR UPDATE` row lock before returning `503` |
+| `BID_HISTORY_CACHE_ENABLED` | `true` | Enable/disable Redis caching for `GET /lots/{id}/bids` |
+| `BID_HISTORY_CACHE_TTL_SECONDS` | `30` | TTL in seconds for cached bid history pages |
+| `REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL |
 
 ## Run Tests
 
@@ -43,15 +46,25 @@ Minimal FastAPI + PostgreSQL auction service implementing **Slice 2** on top of 
 uv run pytest -v
 ```
 
-## Run `k6` Spike Load Test (50 Concurrent Bids on 1 Lot)
+## Run `k6` Load Tests
 
-With PostgreSQL and `uvicorn` running on port `8000`:
+### 1. Mixed Read/Write Benchmark (Cache Off vs. On)
+
+Start `uvicorn` bound to `0.0.0.0:8000`, then run `loadtests/read_write_mix.js` once with `BID_HISTORY_CACHE_ENABLED=false` and once with `BID_HISTORY_CACHE_ENABLED=true`:
 
 ```bash
-# Using local k6:
-k6 run loadtests/bid_spike.js
+# Run with Docker k6 (macOS / Linux):
+docker run --rm -i -e BASE_URL=http://host.docker.internal:8000 grafana/k6 run - < loadtests/read_write_mix.js
+```
 
-# Or using Docker (macOS / Linux):
+Check PostgreSQL index scans on `bids` before and after each run:
+```bash
+docker exec -i auction-postgres psql -U auction -d auction -c "SELECT idx_scan, seq_scan FROM pg_stat_user_tables WHERE relname = 'bids';"
+```
+
+### 2. Spike Load Test (50 Concurrent Bids on 1 Lot)
+
+```bash
 docker run --rm -i -e BASE_URL=http://host.docker.internal:8000 grafana/k6 run - < loadtests/bid_spike.js
 ```
 
@@ -64,7 +77,7 @@ curl -s -X POST http://localhost:8000/lots \
   -d '{"title": "2022 Honda Accord", "starting_price": 15000, "close_time": "2030-01-01T00:00:00Z"}'
 ```
 
-Get a lot:
+Get live lot summary:
 ```bash
 curl -s http://localhost:8000/lots/1
 ```
@@ -74,4 +87,9 @@ Place a bid:
 curl -s -X POST http://localhost:8000/lots/1/bids \
   -H "Content-Type: application/json" \
   -d '{"bidder_id": "dealer-1", "amount": 15500}'
+```
+
+Get paginated bid history (check `X-Cache` header):
+```bash
+curl -i -s "http://localhost:8000/lots/1/bids?page=1&page_size=10"
 ```
