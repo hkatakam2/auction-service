@@ -1,6 +1,11 @@
-# Auction Service — Slice 0 (Minimal Auction Skeleton)
+# Auction Service — Slice 1 (Auto-Extend Timer + Feature Flag + Injectable Clock)
 
-Minimal FastAPI + PostgreSQL auction skeleton with `lots` and `bids` tables and intentionally naive bid placement (no row locking, no auto-extend, no caching).
+Minimal FastAPI + PostgreSQL auction service implementing **Slice 1** on top of the Slice 0 skeleton:
+- **Atomic Auto-Extend ("Popcorn Bidding"):** Valid bids arriving inside the closing window extend `lots.close_time` and increment `lots.extension_count` in the same PostgreSQL transaction as the bid insert.
+- **Feature Flag:** Controlled via `AUTO_EXTEND_ENABLED`, `AUTO_EXTEND_WINDOW_SECONDS`, and `AUTO_EXTEND_DURATION_SECONDS`.
+- **Injectable Clock:** `Clock` protocol (`SystemClock` in production, `FakeClock` in `pytest`) for deterministic timer tests without `sleep()`.
+
+*(Row-level locking for concurrent bids is intentionally deferred to Slice 2.)*
 
 ## Prerequisites
 
@@ -23,6 +28,14 @@ Minimal FastAPI + PostgreSQL auction skeleton with `lots` and `bids` tables and 
    ```bash
    uv run uvicorn app.main:app --reload
    ```
+
+### Feature Flag Environment Variables
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `AUTO_EXTEND_ENABLED` | `true` | Enable/disable auto-extend (`1`, `true`, `yes`, `on`) |
+| `AUTO_EXTEND_WINDOW_SECONDS` | `30` | Final window before `close_time` that triggers extension |
+| `AUTO_EXTEND_DURATION_SECONDS` | `30` | Seconds from bid time to extend `close_time` to |
 
 ## Run Tests
 
