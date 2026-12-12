@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SmartAuction Support — Bid Timeline</title>
+  <link rel="stylesheet" href="/support/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <h1>SmartAuction Support &mdash; Bid Timeline</h1>
+        <p class="subtitle">Self-serve read-only dispute investigation view</p>
+      </div>
+      <span class="readonly-pill">READ-ONLY</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="card search-card">
+      <form id="timeline-form" class="search-form">
+        <label class="field">
+          <span>Lot ID</span>
+          <input id="lot-id-input" type="number" min="1" step="1" placeholder="e.g. 1" required />
+        </label>
+        <label class="field">
+          <span>Outcome</span>
+          <select id="outcome-select">
+            <option value="">All outcomes</option>
+            <option value="ACCEPTED">ACCEPTED</option>
+            <option value="REJECTED">REJECTED</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Bidder ID</span>
+          <input id="bidder-id-input" type="text" placeholder="Optional (e.g. dealer-2)" />
+        </label>
+        <div class="field action-field">
+          <button id="load-btn" type="submit">Load Timeline</button>
+        </div>
+      </form>
+    </section>
+
+    <div id="status-banner" class="banner hidden" role="status"></div>
+
+    <section id="summary-section" class="card hidden">
+      <div class="summary-header">
+        <h2 id="lot-title">Lot Summary</h2>
+        <span id="lot-id-badge" class="mono muted"></span>
+      </div>
+      <div class="summary-grid">
+        <div class="metric">
+          <span class="metric-label">Starting Price</span>
+          <span id="starting-price" class="metric-value"></span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">Current Price</span>
+          <span id="current-price" class="metric-value"></span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">Highest Bidder</span>
+          <span id="highest-bidder" class="metric-value"></span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">Close Time (UTC)</span>
+          <span id="close-time" class="metric-value mono"></span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">Auto-Extensions</span>
+          <span id="extension-count" class="metric-value"></span>
+        </div>
+        <div class="metric">
+          <span class="metric-label">Events (Accepted / Rejected)</span>
+          <span id="event-counts" class="metric-value"></span>
+        </div>
+      </div>
+    </section>
+
+    <section id="timeline-section" class="card hidden">
+      <div class="summary-header">
+        <h2>Chronological Bid Events</h2>
+        <span id="showing-count" class="muted"></span>
+      </div>
+      <div class="table-wrap">
+        <table class="timeline-table">
+          <thead>
+            <tr>
+              <th>Time (UTC)</th>
+              <th>Bidder</th>
+              <th>Amount</th>
+              <th>Outcome</th>
+              <th>Details / Auto-Extend</th>
+              <th>Trace ID</th>
+            </tr>
+          </thead>
+          <tbody id="timeline-tbody"></tbody>
+        </table>
+      </div>
+      <p id="empty-events" class="empty-state hidden">No bid events match the current filter.</p>
+    </section>
+  </main>
+
+  <script type="module" src="/support/timeline.js"></script>
+</body>
+</html>
