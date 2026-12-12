@@ -1,7 +1,7 @@
 [project]
 name = "auction-service"
 version = "0.1.0"
-description = "Minimal auction service (Slice 3)"
+description = "Minimal auction service (Slice 4)"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",
@@ -9,6 +9,9 @@ dependencies = [
     "psycopg[binary]>=3.2.0",
     "pydantic>=2.9.0",
     "redis>=5.2.0",
+    "opentelemetry-api>=1.28.0",
+    "opentelemetry-sdk>=1.28.0",
+    "opentelemetry-instrumentation-fastapi>=0.49b0",
 ]
 
 [dependency-groups]

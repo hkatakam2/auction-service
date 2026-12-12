@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -49,6 +50,7 @@ class BidResponse(BaseModel):
     created_at: datetime
     extended: bool
     close_time: datetime
+    trace_id: str | None = None
 
 
 class BidHistoryItem(BaseModel):
@@ -70,3 +72,30 @@ class BidHistoryPageResponse(BaseModel):
     total: int
     has_next: bool
     items: list[BidHistoryItem]
+
+
+class BidTimelineEvent(BaseModel):
+    """Single chronological bid attempt event (accepted or rejected) for support timeline."""
+
+    id: int
+    lot_id: int
+    bid_id: int | None
+    bidder_id: str
+    amount: int
+    outcome: Literal["ACCEPTED", "REJECTED"]
+    reason: str | None
+    extended: bool
+    previous_close_time: datetime | None
+    new_close_time: datetime | None
+    trace_id: str | None
+    created_at: datetime
+
+
+class LotTimelineResponse(BaseModel):
+    """Read-only lot summary and chronological bid event timeline for support teams."""
+
+    lot: LotResponse
+    total_events: int
+    accepted_count: int
+    rejected_count: int
+    events: list[BidTimelineEvent]

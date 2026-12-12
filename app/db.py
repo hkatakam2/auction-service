@@ -54,6 +54,24 @@ def init_db() -> None:
 
                 CREATE INDEX IF NOT EXISTS idx_bids_lot_id_created_at_id
                     ON bids (lot_id, created_at DESC, id DESC);
+
+                CREATE TABLE IF NOT EXISTS bid_events (
+                    id SERIAL PRIMARY KEY,
+                    lot_id INTEGER NOT NULL,
+                    bid_id INTEGER NULL,
+                    bidder_id TEXT NOT NULL,
+                    amount INTEGER NOT NULL,
+                    outcome TEXT NOT NULL CHECK (outcome IN ('ACCEPTED', 'REJECTED')),
+                    reason TEXT NULL,
+                    extended BOOLEAN NOT NULL DEFAULT FALSE,
+                    previous_close_time TIMESTAMPTZ NULL,
+                    new_close_time TIMESTAMPTZ NULL,
+                    trace_id TEXT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_bid_events_lot_id_created_at_id
+                    ON bid_events (lot_id, created_at ASC, id ASC);
                 """
             )
         conn.commit()
